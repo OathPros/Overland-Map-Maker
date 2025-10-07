@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Dice Board — Paths Add/Delete (Append Rolls)</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --ink:#0f172a; --panel:#ffffff; --muted:#6b7280;
+    --green:#10b981; --red:#ef4444; --yellow:#f59e0b; --ring:#111827;
+    --purple:#7c3aed; --orange:#b45309;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);font:14px/1.35 system-ui, Segoe UI, Roboto, Arial}
+  .app{max-width:1200px;margin:16px auto;padding:0 16px}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:6px 0 12px}
+  .picker{
+    background:var(--panel);border:1px solid #e5e7eb;border-radius:12px;padding:10px 12px;
+    display:grid;grid-template-columns:repeat(8,minmax(84px,1fr));gap:8px;box-shadow:0 1px 3px rgba(0,0,0,.05)
+  }
+  .picker label{display:flex;align-items:center;gap:8px}
+  .picker input{width:56px;padding:6px 8px;border-radius:10px;border:1px solid #d1d5db;text-align:center;font-weight:700}
+  .btn{
+    appearance:none;border:0;border-radius:12px;padding:10px 14px;
+    background:var(--ink);color:#fff;font-weight:800;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.18)
+  }
+  .btn.secondary{background:#334155}
+  .btn.ghost{background:#0ea5e9}
+  .btn.toggle[aria-pressed="true"]{background:#4f46e5}
+  .btn.filter[aria-pressed="true"]{outline:2px solid #0ea5e9; outline-offset:2px}
+  .wrap{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+  .board{
+    width:11in;height:8in;background:#fff;border-radius:16px;border:1px solid #e5e7eb;
+    box-shadow:0 12px 40px rgba(0,0,0,.15);position:relative;overflow:hidden
+  }
+  canvas{position:absolute;inset:0}
+  .panel{
+    flex:1 1 320px;min-width:280px;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:12px;
+    box-shadow:0 1px 3px rgba(0,0,0,.05)
+  }
+  .panel h3{margin:4px 0 8px;font-size:15px}
+  .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;white-space:pre-wrap}
+  .muted{color:var(--muted)}
+  .legend{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:#374151}
+  .tag{padding:4px 8px;background:#eef2ff;border-radius:999px;font-weight:700}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <div class="legend">
+      <span class="tag">Local • Single HTML</span><span>Landscape 11" × 8"</span>
+    </div>
+    <button id="rollBtn"  class="btn" type="button">🎲 Roll</button>
+    <button id="clearBtn" class="btn secondary" type="button">♻️ Clear</button>
+    <button id="delBtn"   class="btn secondary" type="button">🗑️ Delete Selected</button>
+    <button id="pathsBtn" class="btn toggle" aria-pressed="true" type="button">🪄 Paths</button>
+    <button id="editBtn"  class="btn toggle" aria-pressed="false" title="Show path handles" type="button">✏️ Edit Paths</button>
+    <button id="onlySolidBtn"  class="btn filter" aria-pressed="false" title="Show only solid paths" type="button">Solid Only</button>
+    <button id="onlyDottedBtn" class="btn filter" aria-pressed="false" title="Show only dotted paths" type="button">Dotted Only</button>
+    <button id="linkSelBtn" class="btn ghost" type="button" title="Add paths between selected circles (per rules)">➕ Link Paths (Selected)</button>
+    <button id="delSelPathsBtn" class="btn secondary" type="button" title="Delete any paths among selected circles">🗑️ Delete Paths (Selected)</button>
+    <button id="resetPathsBtn" class="btn secondary" type="button" title="Restore all auto-generated paths">♻️ Reset Paths</button>
+    <button id="saveBtn"  class="btn ghost" type="button">📸 Save PNG</button>
+  </div>
+
+  <div class="picker" id="picker">
+    <label>d4   <input type="number" min="0" max="10" value="1" data-die="d4"></label>
+    <label>d6   <input type="number" min="0" max="10" value="2" data-die="d6"></label>
+    <label>d8   <input type="number" min="0" max="10" value="2" data-die="d8"></label>
+    <label>d10  <input type="number" min="0" max="10" value="0" data-die="d10"></label>
+    <label>d12  <input type="number" min="0" max="10" value="0" data-die="d12"></label>
+    <label>d20  <input type="number" min="0" max="10" value="2" data-die="d20"></label>
+    <label>d100 <input type="number" min="0" max="10" value="0" data-die="d100"></label>
+    <label>d%   <input type="number" min="0" max="10" value="0" data-die="dpct"></label>
+  </div>
+
+  <div class="wrap">
+    <div class="board" id="board">
+      <canvas id="cnv"></canvas>
+    </div>
+    <div class="panel">
+      <h3>Results</h3>
+      <div id="out" class="mono muted">No rolls yet.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ====== base wiring ====== */
+const $ = s => document.querySelector(s);
+const cnv = $('#cnv'), ctx = cnv.getContext('2d');
+const board = $('#board'), out = $('#out');
+const rollBtn = $('#rollBtn'), clearBtn = $('#clearBtn'), saveBtn = $('#saveBtn'), delBtn = $('#delBtn');
+const pathsBtn = $('#pathsBtn'), editBtn = $('#editBtn'), onlySolidBtn = $('#onlySolidBtn'), onlyDottedBtn = $('#onlyDottedBtn');
+const linkSelBtn = $('#linkSelBtn'), delSelPathsBtn = $('#delSelPathsBtn'), resetPathsBtn = $('#resetPathsBtn');
+const picksEls = [...document.querySelectorAll('[data-die]')];
+
+const SIZES = { d4:4, d6:6, d8:8, d10:10, d12:12, d20:20, d100:100, dpct:'percentile' };
+const dpr = window.devicePixelRatio || 1;
+const RADIUS = 28;
+const RING = getComputedStyle(document.documentElement).getPropertyValue('--ring').trim() || '#111827';
+
+let width=0, height=0;
+function fitCanvas(){
+  const rect = board.getBoundingClientRect();
+  width = Math.floor(rect.width);
+  height = Math.floor(rect.height);
+  cnv.style.width = width+'px';
+  cnv.style.height = height+'px';
+  cnv.width = Math.floor(width * dpr);
+  cnv.height = Math.floor(height * dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  draw();
+}
+new ResizeObserver(fitCanvas).observe(board);
+
+/* ====== helpers ====== */
+function colorFor(numeric){
+  if(numeric <= 9) return '#10b981';   // green
+  if(numeric <= 29) return '#ef4444';  // red
+  return '#f59e0b';                    // yellow
+}
+function readPicks(){
+  return picksEls.map(el=>({ type: el.dataset.die, count: Math.max(0, Math.min(10, +el.value||0)) }));
+}
+function rollValue(typeOrSides){
+  if(typeOrSides === 'percentile'){
+    const faces = [10,20,30,40,50,60,70,80,90,100]; // display 100 as "00"
+    const v = faces[Math.floor(Math.random()*faces.length)];
+    return {num:v, text:(v===100?'00':String(v))};
+  }else{
+    const sides = +typeOrSides;
+    const v = Math.floor(Math.random()*sides)+1;
+    return {num:v, text:String(v)};
+  }
+}
+function digitsFromText(t){ return Array.from(new Set(t.replace(/\D/g,'').split(''))); }
+
+/* ====== dice model ====== */
+let nextId = 1;
+class Die {
+  constructor(kind, valueNum, valueText){
+    this.id = nextId++;
+    this.kind = kind;
+    this.num = valueNum;              // numeric (00 => 100)
+    this.text = valueText;            // display (e.g., "00")
+    this.x = Math.random()*width;
+    this.y = Math.random()*height;
+    const ang = Math.random()*Math.PI*2;
+    const speed = 350 + Math.random()*300;
+    this.vx = Math.cos(ang)*speed;
+    this.vy = Math.sin(ang)*speed;
+    this.r = RADIUS;
+    this.selected = false;
+    this.stopped = false;
+  }
+  step(dt){
+    if(this.stopped) return;
+    const F = 0.92, damp = Math.pow(F, dt*60);
+    this.vx *= damp; this.vy *= damp;
+    this.x += this.vx * dt; this.y += this.vy * dt;
+    const e = 0.75;
+    if(this.x < this.r){ this.x=this.r; this.vx=Math.abs(this.vx)*e; }
+    if(this.x > width-this.r){ this.x=width-this.r; this.vx=-Math.abs(this.vx)*e; }
+    if(this.y < this.r){ this.y=this.r; this.vy=Math.abs(this.vy)*e; }
+    if(this.y > height-this.r){ this.y=height-this.r; this.vy=-Math.abs(this.vy)*e; }
+    if(Math.hypot(this.vx,this.vy) < 8){ this.vx=this.vy=0; this.stopped=true; }
+  }
+  draw(ctx){
+    ctx.fillStyle = colorFor(this.num);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+    ctx.fill();
+    if(this.selected){
+      ctx.lineWidth = 3; ctx.strokeStyle = RING; ctx.stroke(); ctx.lineWidth = 1;
+    }
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 24px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(this.text, this.x, this.y+1);
+  }
+}
+
+/* ====== paths (connections, editable, add/remove) ====== */
+let showPaths = true;
+let editPaths = false;
+let filterSolidOnly = false;
+let filterDottedOnly = false;
+
+pathsBtn.addEventListener('click', ()=>{
+  showPaths = !showPaths; pathsBtn.setAttribute('aria-pressed', String(showPaths)); draw();
+});
+editBtn.addEventListener('click', ()=>{
+  editPaths = !editPaths; editBtn.setAttribute('aria-pressed', String(editPaths)); draw();
+});
+onlySolidBtn.addEventListener('click', ()=>{
+  filterSolidOnly = !filterSolidOnly;
+  if(filterSolidOnly){ filterDottedOnly=false; onlyDottedBtn.setAttribute('aria-pressed','false'); }
+  onlySolidBtn.setAttribute('aria-pressed', String(filterSolidOnly)); draw();
+});
+onlyDottedBtn.addEventListener('click', ()=>{
+  filterDottedOnly = !filterDottedOnly;
+  if(filterDottedOnly){ filterSolidOnly=false; onlySolidBtn.setAttribute('aria-pressed','false'); }
+  onlyDottedBtn.setAttribute('aria-pressed', String(filterDottedOnly)); draw();
+});
+
+// Paths data
+let connections = [];               // current effective paths (drawn + editable)
+let suppressed = new Set();         // keys of auto paths hidden by user
+let extras = [];                    // user-added extra paths (override auto)
+
+function connKey(a,b,type){ return [Math.min(a,b), Math.max(a,b), type].join('-'); }
+function seeded(i,j){ const s=Math.sin(i*9973 + j*7919)*43758.5453; return s-Math.floor(s); }
+
+function defaultControls(a,b,i,j){
+  const p0 = {x:a.x, y:a.y}, p3 = {x:b.x, y:b.y};
+  const dx = p3.x - p0.x, dy = p3.y - p0.y;
+  const dist = Math.hypot(dx,dy) || 1;
+  const ux = dx/dist, uy = dy/dist;
+  const px = -uy, py = ux;
+  const t1=0.33, t2=0.66;
+  const bow = (0.22 + seeded(i,j)*0.18) * dist;
+  const dir = (seeded(j,i)>.5 ? 1 : -1);
+  return {
+    c1: { x: p0.x + ux*dist*t1 + px*bow*dir, y: p0.y + uy*dist*t1 + py*bow*dir },
+    c2: { x: p0.x + ux*dist*t2 + px*bow*dir, y: p0.y + uy*dist*t2 + py*bow*dir },
+  };
+}
+
+function rebuildConnections(){
+  // Start from existing to preserve edited control points
+  const currentMap = new Map(connections.map(c=>[connKey(c.a,c.b,c.type), c]));
+  const nextMap = new Map();
+
+  // 1) Auto-generate per rules
+  const n = dice.length;
+  const digits = dice.map(d => digitsFromText(d.text));
+  for(let i=0;i<n;i++){
+    for(let j=i+1;j<n;j++){
+      const same = (dice[i].text === dice[j].text);
+      const share = !same && digits[i].some(x => digits[j].includes(x));
+      const types = [];
+      if(same) types.push('same');
+      if(share) types.push('share');
+      for(const t of types){
+        const key = connKey(dice[i].id, dice[j].id, t);
+        if(suppressed.has(key)) continue; // user hid this path
+        const fromExisting = currentMap.get(key);
+        const def = defaultControls(dice[i], dice[j], i, j);
+        const record = fromExisting
+            ? { ...fromExisting } 
+            : { a:dice[i].id, b:dice[j].id, type:t, c1:def.c1, c2:def.c2 };
+        nextMap.set(key, record);
+      }
+    }
+  }
+
+  // 2) Add user extras (override any base)
+  for(const ex of extras){
+    const key = connKey(ex.a, ex.b, ex.type);
+    nextMap.set(key, { ...ex });
+  }
+
+  connections = Array.from(nextMap.values());
+}
+
+function drawCurve(a,b,c1,c2,type){
+  // filter visibility
+  if(type==='same' && filterDottedOnly) return;
+  if(type==='share' && filterSolidOnly) return;
+
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, b.x, b.y);
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.9;
+  if(type==='same'){
+    ctx.setLineDash([]);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--purple') || '#7c3aed';
+  }else{
+    ctx.setLineDash([10,8]);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--orange') || '#b45309';
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+}
+
+function pointOnBezier(p0,p1,p2,p3,t){
+  const mt=1-t;
+  const x = mt*mt*mt*p0.x + 3*mt*mt*t*p1.x + 3*mt*t*t*p2.x + t*t*t*p3.x;
+  const y = mt*mt*mt*p0.y + 3*mt*mt*t*p1.y + 3*mt*t*t*p2.y + t*t*t*p3.y;
+  return {x,y};
+}
+
+function drawPaths(){
+  if(!showPaths) return;
+  rebuildConnections();
+  for(const c of connections){
+    const a = dice.find(d=>d.id===c.a), b = dice.find(d=>d.id===c.b);
+    if(!a || !b) continue;
+    drawCurve(a,b,c.c1,c.c2,c.type);
+
+    if(editPaths){
+      ctx.fillStyle = (c.type==='same') ? '#7c3aed' : '#b45309';
+      ctx.strokeStyle = '#111827';
+      // c1
+      ctx.beginPath(); ctx.rect(c.c1.x-5, c.c1.y-5, 10, 10); ctx.fill(); ctx.stroke();
+      // c2
+      ctx.beginPath(); ctx.rect(c.c2.x-5, c.c2.y-5, 10, 10); ctx.fill(); ctx.stroke();
+      // mid (drags both)
+      const mid = pointOnBezier({x:a.x,y:a.y}, c.c1, c.c2, {x:b.x,y:b.y}, 0.5);
+      ctx.beginPath(); ctx.arc(mid.x, mid.y, 6, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      c._mid = mid;
+    }
+  }
+}
+
+/* ====== simulation / rendering ====== */
+let dice = [];            // global dice (appends across rolls)
+let anim = null, lastTime=0;
+
+function draw(){
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0,0,width,height);
+  drawPaths();             // under circles
+  dice.forEach(d=>d.draw(ctx));
+}
+function frame(ts){
+  if(!lastTime) lastTime = ts;
+  const dt = Math.min(0.05, (ts-lastTime)/1000);
+  lastTime = ts;
+  let moving=false;
+  dice.forEach(d=>{ d.step(dt); if(!d.stopped) moving=true; });
+  draw();
+  if(moving) anim = requestAnimationFrame(frame);
+  else { anim=null; lastTime=0; }
+}
+
+/* ====== roll / clear / save ====== */
+function doRoll(){
+  const picks = readPicks();
+  const total = picks.reduce((s,p)=>s+p.count,0);
+  if(total===0){ out.textContent = 'Select at least one die.'; out.classList.remove('muted'); return; }
+
+  // Append (do NOT clear existing dice)
+  const lines=[]; let grand=0;
+  picks.forEach(({type,count})=>{
+    if(!count) return;
+    const sides = SIZES[type];
+    const vals=[]; const disp=[];
+    for(let i=0;i<count;i++){
+      const {num,text} = rollValue(sides);
+      grand += num; vals.push(num); disp.push(text);
+      dice.push(new Die(type, num, text)); // append
+    }
+    const subtotal = vals.reduce((a,b)=>a+b,0);
+    const label = (type==='dpct') ? 'd%' : type;
+    lines.push(`${label}: [ ${disp.join(', ')} ] → ${subtotal}`);
+  });
+
+  // Append result text
+  out.classList.remove('muted');
+  const prev = out.textContent && out.textContent !== 'No rolls yet.' ? (out.textContent + '\n\n') : '';
+  out.textContent = prev + lines.join('\n') + `\n\nTOTAL (this roll): ${grand}`;
+
+  // Auto paths update
+  rebuildConnections();
+
+  if(anim) cancelAnimationFrame(anim);
+  lastTime=0; anim=requestAnimationFrame(frame);
+}
+function doClear(){
+  if(anim) cancelAnimationFrame(anim);
+  dice=[]; connections=[]; suppressed.clear(); extras=[]; draw();
+  out.textContent='Cleared. Ready to roll.'; out.classList.add('muted');
+}
+function savePNG(){ draw(); const url=cnv.toDataURL('image/png'); const a=document.createElement('a'); a.href=url; a.download='dice-board.png'; document.body.appendChild(a); a.click(); a.remove(); }
+
+/* ====== selection / drag / delete (circles) ====== */
+function mousePos(evt){
+  const rect = cnv.getBoundingClientRect();
+  return { x: (evt.clientX-rect.left), y: (evt.clientY-rect.top) };
+}
+function hitDie(x,y){
+  for(let i=dice.length-1;i>=0;i--){
+    const d=dice[i];
+    if(Math.hypot(x-d.x,y-d.y) <= d.r) return d;
+  }
+  return null;
+}
+function clampDie(d){
+  d.x = Math.max(d.r, Math.min(width-d.r, d.x));
+  d.y = Math.max(d.r, Math.min(height-d.r, d.y));
+}
+function deleteSelected(){ dice = dice.filter(d=>!d.selected); rebuildConnections(); draw(); }
+delBtn.addEventListener('click', deleteSelected);
+
+/* ====== path handle hit-testing ====== */
+function hitHandle(x,y){
+  if(!editPaths || !showPaths) return null;
+  const pad = 8;
+  for(const c of connections){
+    if(Math.abs(x - c.c1.x) <= pad && Math.abs(y - c.c1.y) <= pad) return {type:'c1', conn:c};
+    if(Math.abs(x - c.c2.x) <= pad && Math.abs(y - c.c2.y) <= pad) return {type:'c2', conn:c};
+    const mid = c._mid || {x:c.c1.x, y:c.c1.y};
+    if(Math.hypot(x-mid.x, y-mid.y) <= 8) return {type:'mid', conn:c};
+  }
+  return null;
+}
+
+/* ====== mouse interactions ====== */
+let dragging=false, dragStart=null, startPositions=null;
+let draggingHandle=null, handleStart=null;
+
+cnv.addEventListener('mousedown', (e)=>{
+  const {x,y} = mousePos(e);
+  const hh = hitHandle(x,y);
+  if(hh){
+    draggingHandle = hh;
+    handleStart = { x, y, c1: {...hh.conn.c1}, c2: {...hh.conn.c2} };
+    return;
+  }
+  const hit = hitDie(x,y);
+  if(hit){
+    if(!e.shiftKey){
+      if(!hit.selected){ dice.forEach(d=>d.selected=false); hit.selected=true; }
+    }else{
+      hit.selected = !hit.selected;
+    }
+    const sel = dice.filter(d=>d.selected);
+    dragging = sel.length>0;
+    dragStart = {x,y};
+    startPositions = sel.map(d=>({d, x:d.x, y:d.y}));
+  }else{
+    if(!e.shiftKey){ dice.forEach(d=>d.selected=false); }
+  }
+  draw();
+});
+
+cnv.addEventListener('mousemove', (e)=>{
+  const {x,y} = mousePos(e);
+  if(draggingHandle){
+    const dx = x - handleStart.x, dy = y - handleStart.y;
+    if(draggingHandle.type==='c1'){
+      draggingHandle.conn.c1.x = handleStart.c1.x + dx;
+      draggingHandle.conn.c1.y = handleStart.c1.y + dy;
+    }else if(draggingHandle.type==='c2'){
+      draggingHandle.conn.c2.x = handleStart.c2.x + dx;
+      draggingHandle.conn.c2.y = handleStart.c2.y + dy;
+    }else if(draggingHandle.type==='mid'){
+      draggingHandle.conn.c1.x = handleStart.c1.x + dx;
+      draggingHandle.conn.c1.y = handleStart.c1.y + dy;
+      draggingHandle.conn.c2.x = handleStart.c2.x + dx;
+      draggingHandle.conn.c2.y = handleStart.c2.y + dy;
+    }
+    draw();
+    return;
+  }
+  if(!dragging) return;
+  const dx = x - dragStart.x, dy = y - dragStart.y;
+  startPositions.forEach(({d, x:sx, y:sy})=>{
+    d.x = sx + dx; d.y = sy + dy; clampDie(d);
+  });
+  draw();
+});
+
+window.addEventListener('mouseup', ()=>{
+  if(dragging){ dragging=false; dragStart=null; startPositions=null; }
+  if(draggingHandle){ draggingHandle=null; handleStart=null; }
+});
+
+/* ====== path add/delete among selected ====== */
+function selectedDice(){
+  return dice.filter(d=>d.selected);
+}
+function linkPathsForSelection(){
+  const sel = selectedDice();
+  if(sel.length < 2) return;
+  const digits = new Map(sel.map(d=>[d.id, digitsFromText(d.text)]));
+  for(let i=0;i<sel.length;i++){
+    for(let j=i+1;j<sel.length;j++){
+      const A = sel[i], B = sel[j];
+      const same = (A.text === B.text);
+      const share = !same && digits.get(A.id).some(x => digits.get(B.id).includes(x));
+      if(!same && !share) continue;
+      const types = [];
+      if(same) types.push('same');
+      if(share) types.push('share');
+      for(const t of types){
+        const key = connKey(A.id, B.id, t);
+        // remove suppression (in case it was deleted earlier)
+        suppressed.delete(key);
+        // add to extras (overrides auto); reuse existing controls if present
+        const exist = connections.find(c => connKey(c.a,c.b,c.type) === key);
+        const def = defaultControls(A, B, i, j);
+        const newConn = exist ? { ...exist } : { a:A.id, b:B.id, type:t, c1:def.c1, c2:def.c2 };
+        // replace/insert in extras
+        const idx = extras.findIndex(c => connKey(c.a,c.b,c.type) === key);
+        if(idx>=0) extras[idx] = newConn; else extras.push(newConn);
+      }
+    }
+  }
+  rebuildConnections(); draw();
+}
+
+function deletePathsForSelection(){
+  const selIds = new Set(selectedDice().map(d=>d.id));
+  if(selIds.size < 2) return;
+  // mark matching connections as suppressed and remove from extras
+  for(const c of connections){
+    if(selIds.has(c.a) && selIds.has(c.b)){
+      const key = connKey(c.a, c.b, c.type);
+      suppressed.add(key);
+    }
+  }
+  // purge from extras as well
+  extras = extras.filter(c => {
+    const key = connKey(c.a, c.b, c.type);
+    return !suppressed.has(key);
+  });
+  rebuildConnections(); draw();
+}
+function resetPaths(){
+  suppressed.clear(); extras = [];
+  rebuildConnections(); draw();
+}
+
+linkSelBtn.addEventListener('click', linkPathsForSelection);
+delSelPathsBtn.addEventListener('click', deletePathsForSelection);
+resetPathsBtn.addEventListener('click', resetPaths);
+
+/* ====== keyboard shortcuts ====== */
+window.addEventListener('keydown', (e)=>{
+  if(e.key==='Delete' || e.key==='Backspace'){ e.preventDefault(); deleteSelected(); }
+  if(e.key===' '){ e.preventDefault(); doRoll(); }
+  if(e.key.toLowerCase()==='l'){ e.preventDefault(); linkPathsForSelection(); }   // L = link
+  if(e.key.toLowerCase()==='k'){ e.preventDefault(); deletePathsForSelection(); } // K = kill paths
+});
+
+/* ====== init ====== */
+rollBtn.addEventListener('click', doRoll);
+clearBtn.addEventListener('click', doClear);
+saveBtn.addEventListener('click', savePNG);
+fitCanvas();
+</script>
+</body>
+</html>
